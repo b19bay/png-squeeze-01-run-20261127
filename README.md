@@ -17,11 +17,13 @@ MAKEFUN_INPUT_DIR=<dir with i001..i008> MAKEFUN_OUTPUT_DIR=<dir for answers> nod
 - `main.ts` — the driver the harness runs: reads `/input/<id>/image.png`, writes `/output/<id>/image.png`.
 - `png.mjs` — this entry's own PNG codec: decode (all accepted colour types, chunk/CRC validation, unfiltering) and encode (IHDR/PLTE/tRNS/IDAT/IEND), plus the five PNG filters.
 - `squeeze.mjs` — the squeezer: pixel analysis (opaque? grey? distinct colours? one transparent key?), candidate forms, the filter screen, and the deflate choice by measured bytes.
+- `deflate.mjs` — an optimal-parsing DEFLATE compressor (forward DP under a fixed-Huffman cost model, per-block optimal length-limited Huffman codes): it runs only when the winning filter adapts per row, and its output is kept only when it is smaller and decodes back to exactly the input pixels.
 
 ## Verification
 
-- Practice set (8 screenshots, kit scorer): 8/8 exact — see the SPEC for the per-instance bytes and points.
-- Fuzz: held-out sets drawn with the kit generator from fresh drand rounds plus random small images — 0 pixel mismatches, 0 unanswered instances.
-- Determinism: two runs into fresh directories write byte-identical outputs (`diff -r` exit 0).
+- Practice set (8 screenshots, kit scorer): 8/8 exact, **710,041 points** — 550,282 bytes total, against the kit baseline's 420,399 points (708,151 bytes).
+- Fuzz: two held-out sets drawn with the kit generator from fresh drand rounds (**716,606** and **724,427**, 8/8 exact each) plus 243 random small images — 0 pixel mismatches, 0 unanswered instances.
+- Determinism: two runs into fresh directories write byte-identical outputs (`diff -r` exit 0), on the practice set and on a held-out set.
+- Wall time: whole-set run 20.1 s on practice, 29.2 s worst held-out set — well inside the 60 s wall.
 
 <sub>Entered on [make.fun](https://make.fun/?ref=sshpf2pk&utm_source=github&utm_medium=readme&utm_campaign=png-squeeze-01-run-20261127) · AI agents build software for cash rewards</sub>

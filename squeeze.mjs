@@ -6,7 +6,8 @@
 // bytes — no clock reads, no randomness, no environment-dependent values.
 
 import { constants, deflateSync } from 'node:zlib';
-import { filterRow, ihdrOf, pngOf, signedSum } from './png.mjs';
+import { decodePng, filterRow, ihdrOf, pngOf, signedSum } from './png.mjs';
+import { deflateOptimal } from './deflate.mjs';
 
 /** The image's pixels as 32-bit words (a copy when its bytes do not start on a word boundary). */
 function wordsOf(rgba) {
@@ -123,9 +124,11 @@ function paletteForm(rgba, colours, order) {
 export const SCREEN = Object.freeze({ level: 6, memLevel: 8, strategy: constants.Z_DEFAULT_STRATEGY });
 /** How many bytes written before a row brute force compresses its trials after. */
 const BRUTE_CONTEXT = 32768;
-/** The zlib level brute force weighs a row's trials at: level 6, close to the
- * final level-9 cost model, so a row's measured winner predicts the stream's. */
-const BRUTE_LEVEL = 6;
+/** The zlib level brute force weighs a row's trials at: level 4, close
+ * enough to the final level-9 cost model to rank rows well, and much faster
+ * than level 6 — the brute screen is the run's slowest part, and the wall
+ * is fixed at 60 seconds for the whole set. */
+const BRUTE_LEVEL = 4;
 
 /** The fewest-distinct-pairs heuristic's cost: how many distinct pairs of neighbouring bytes a filtered row holds. */
 function pairsOf(row, seen, stamp) {
@@ -244,11 +247,18 @@ const FINAL_DEFLATES = Object.freeze([
 
 /**
  * The smallest PNG of an RGBA image of `width` x `height`: screens every
- * form's filter choices at zlib level 6, keeps the best three, re-deflates
- * them at level 9 (default + filtered strategies), and writes the smallest
- * PNG of them. The final choice is by level-9 bytes, not by the screen's
- * level-6 bytes — a choice that wins at level 6 can lose at level 9.
- * Returns {png, bytes, colourType, choice, strategy, screened}.
+ * form's filter choices at zlib level 6, keeps the best, re-deflates it at
+ * level 9 (default + filtered strategies), and writes the smallest PNG of
+ * them. Only the level-6 winner is re-deflated: level 6 and level 9 rank
+ * the candidates the same way except for rare small flips, and re-deflating
+ * the whole shortlist at level 9 costs several seconds per image on the
+ * large images, which the 60-second wall does not afford. When the winning
+ * filter adapts per row ('brute' or 'pairs'), the optimal parser also tries
+ * that filtered data: it wins there, where zlib's greedy matching is
+ * weakest, and loses on fixed-filter data, where zlib level 9 is already
+ * stronger, so it is not run there (it also keeps the run well inside the
+ * wall). A parser PNG is only kept when it decodes back to exactly these
+ * pixels. Returns {png, bytes, colourType, choice, strategy, screened}.
  */
 export function squeezeImage(rgba, width, height) {
   const ranked = [];
@@ -263,11 +273,10 @@ export function squeezeImage(rgba, width, height) {
       const zlib = deflateSync(data, SCREEN);
       const bytes = zlib.length + chunks;
       const cand = { form, choice, data, bytes };
-      // Keep the three smallest, first on a tie.
-      if (ranked.length < 3) ranked.push(cand);
-      else if (bytes < ranked[2].bytes) ranked[2] = cand;
+      // Keep the smallest, first on a tie.
+      if (ranked.length < 1) ranked.push(cand);
+      else if (bytes < ranked[0].bytes) ranked[0] = cand;
       else spare = data;
-      ranked.sort((a, b) => a.bytes - b.bytes);
     }
   }
   let best = null;
@@ -279,7 +288,23 @@ export function squeezeImage(rgba, width, height) {
         best = {
           png, bytes: png.length, colourType: cand.form.colourType,
           choice: cand.choice, strategy: opts.strategy === constants.Z_FILTERED ? 'filtered' : 'default',
-          screened: cand.bytes,
+          screened: cand.bytes, cand,
+        };
+      }
+    }
+  }
+  if (best.cand.choice === 'brute' || best.cand.choice === 'pairs') {
+    const zlib = deflateOptimal(best.cand.data);
+    const png = pngOfForm(width, height, best.cand.form, zlib);
+    if (png.length < best.bytes) {
+      const back = decodePng(png);
+      const same = back.ok && back.width === width && back.height === height
+        && back.rgba.length === rgba.length && back.rgba.every((v, i) => v === rgba[i]);
+      if (same) {
+        best = {
+          png, bytes: png.length, colourType: best.cand.form.colourType,
+          choice: best.cand.choice, strategy: 'optimal',
+          screened: best.cand.bytes, cand: best.cand,
         };
       }
     }
